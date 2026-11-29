@@ -7,6 +7,11 @@
     ./nvim.nix
     ./sway.nix
     ./xdg.nix
+
+    # self-hosted services, exposed over the tailnet
+    ./actual.nix
+    ./paperless.nix
+    ./tailscale.nix
   ];
 
 
