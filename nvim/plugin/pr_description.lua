@@ -1,9 +1,10 @@
 -- PR descriptions: plain text wrapped to 79 columns, without a trailing newline.
 --
 -- gh opens the body of `gh pr create`/`gh pr edit`/`gh pr comment` in a temp
--- file like /tmp/2067005678.md. Such buffers (and any buffer after
--- :PrDescription) become plain text, are wrapped at 79 columns, and are
--- written without the final newline. :PrWrap re-wraps the whole buffer (or a
+-- file like /tmp/2067005678.md. Such buffers become plain text, are wrapped
+-- at 79 columns, and are written without the final newline. :PrDescription
+-- [number] opens the description of a PR (default: the PR of the current
+-- branch) in such a buffer and `:w` saves it with `gh pr edit`. :PrWrap re-wraps the whole buffer (or a
 -- range) with `pr-wrap` when it is installed, else with `gq`; with `pr-wrap`
 -- installed `gq` uses it too, and :PrCheck lists long lines and markdown.
 
@@ -41,6 +42,16 @@ vim.api.nvim_create_autocmd({ "BufNewFile", "BufRead" }, {
   end,
 })
 
+-- Lines of a PR description without the trailing blank lines.
+local function trimmed_lines(buf)
+  local lines = vim.api.nvim_buf_get_lines(buf, 0, -1, false)
+  local last = #lines
+  while last > 1 and lines[last]:match("^%s*$") do
+    last = last - 1
+  end
+  return vim.list_slice(lines, 1, last)
+end
+
 -- Trailing blank lines would end the description with newlines.
 vim.api.nvim_create_autocmd("BufWritePre", {
   group = group,
@@ -48,20 +59,68 @@ vim.api.nvim_create_autocmd("BufWritePre", {
     if not vim.b[args.buf].pr_description then
       return
     end
-    local lines = vim.api.nvim_buf_get_lines(args.buf, 0, -1, false)
-    local last = #lines
-    while last > 1 and lines[last]:match("^%s*$") do
-      last = last - 1
-    end
-    if last < #lines then
-      vim.api.nvim_buf_set_lines(args.buf, last, -1, false, {})
+    local lines = trimmed_lines(args.buf)
+    if #lines < vim.api.nvim_buf_line_count(args.buf) then
+      vim.api.nvim_buf_set_lines(args.buf, #lines, -1, false, {})
     end
   end,
 })
 
-vim.api.nvim_create_user_command("PrDescription", function()
-  setup(0)
-end, { desc = "Edit the buffer as a PR description (plain text, 79 columns)" })
+-- Save the buffer back to the PR it was loaded from.
+local function save_description(buf)
+  local pr = vim.b[buf].pr_number
+  local body = table.concat(trimmed_lines(buf), "\n")
+  local result = vim
+    .system({ "gh", "pr", "edit", tostring(pr), "--body-file", "-" }, { cwd = vim.b[buf].pr_cwd, stdin = body })
+    :wait()
+  if result.code ~= 0 then
+    vim.notify("gh pr edit failed: " .. vim.trim(result.stderr or ""), vim.log.levels.ERROR)
+    return
+  end
+  vim.bo[buf].modified = false
+  vim.notify(string.format("Updated the description of PR #%d", pr))
+end
+
+-- :PrDescription [number] opens the description of the given PR, or of the PR
+-- of the current branch, and `:w` saves it with `gh pr edit`.
+vim.api.nvim_create_user_command("PrDescription", function(opts)
+  local cwd = vim.fn.getcwd()
+  local cmd = { "gh", "pr", "view", "--json", "number,body" }
+  if opts.args ~= "" then
+    table.insert(cmd, 4, opts.args)
+  end
+  local result = vim.system(cmd, { cwd = cwd, text = true }):wait()
+  if result.code ~= 0 then
+    vim.notify("gh pr view failed: " .. vim.trim(result.stderr or ""), vim.log.levels.ERROR)
+    return
+  end
+  local pr = vim.json.decode(result.stdout)
+
+  local name = string.format("pr://%d", pr.number)
+  local existing = vim.fn.bufnr("^" .. name .. "$")
+  if existing ~= -1 then
+    vim.cmd.buffer(existing)
+    return
+  end
+
+  local buf = vim.api.nvim_create_buf(true, false)
+  vim.api.nvim_buf_set_name(buf, name)
+  vim.bo[buf].buftype = "acwrite"
+  vim.b[buf].pr_number = pr.number
+  vim.b[buf].pr_cwd = cwd
+  local body = (pr.body or ""):gsub("\r\n", "\n")
+  vim.api.nvim_buf_set_lines(buf, 0, -1, false, vim.split(body, "\n", { plain = true }))
+  vim.bo[buf].modified = false
+  vim.api.nvim_set_current_buf(buf)
+  setup(buf)
+  vim.api.nvim_create_autocmd("BufWriteCmd", {
+    group = group,
+    buffer = buf,
+    callback = function(args)
+      save_description(args.buf)
+    end,
+  })
+end, { nargs = "?", desc = "Edit the description of a PR (default: the PR of the current branch)" })
 
 vim.api.nvim_create_user_command("PrWrap", function(opts)
   local view = vim.fn.winsaveview()
