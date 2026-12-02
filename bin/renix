@@ -2,10 +2,14 @@
 #
 # Apply the home-manager configuration from the dotfiles flake.
 #
-# Usage: renix [--update] [-v...|--verbose] [home-manager switch options]
+# Usage: renix [--update] [--gc] [-v...|--verbose] [home-manager switch options]
 #
 #   --update   bump nixpkgs and home-manager in flake.lock before switching.
 #              Commit the resulting flake.lock to keep the machines in sync.
+#   --gc       remove old generations and unreachable store paths before and
+#              after switching. Off by default: collecting garbage on every run
+#              deletes the fetched flake sources and cached downloads, so the
+#              next run downloads them again from the binary cache.
 #   -v, -vvv   make home-manager verbose and list every store path that the
 #   --verbose  garbage collection deletes instead of only the summary.
 set -euo pipefail
@@ -15,9 +19,12 @@ type nix >/dev/null || exit 0
 # home-manager only knows a single -v, so take any number of them here and
 # pass one on.
 verbose=0
+gc=0
 args=()
 for arg in "$@"; do
-    if [[ $arg =~ ^-v+$ || $arg == --verbose ]]; then
+    if [[ $arg == --gc ]]; then
+        gc=1
+    elif [[ $arg =~ ^-v+$ || $arg == --verbose ]]; then
         verbose=1
     else
         args+=("$arg")
@@ -53,6 +60,7 @@ fi
 # are shown instead of every deleted path. pipefail keeps the exit status of
 # nix.
 collect_garbage() {
+    ((gc)) || return 0
     if ((verbose)); then
         nix-collect-garbage -d
     else

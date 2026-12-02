@@ -45,6 +45,9 @@ the following scripts from `bin/` are on the `PATH`:
   something in the repo. The flags are passed to `home-manager switch`.
 - `renix --update` additionally bumps `nixpkgs` and `home-manager` in
   `flake.lock`. Commit the result to keep all machines on the same versions.
+- `renix --gc` also removes old generations and unreachable store paths. It is
+  off by default so that the downloaded sources and cache stay and `renix` is
+  fast.
 
 ## Thanks
 
