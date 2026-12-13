@@ -41,8 +41,10 @@ ${NIX_CONFIG:-}"
 : "${NIX_BUILD_CORES:=1}"
 export NIX_MAX_JOBS NIX_BUILD_CORES
 
+update=0
 if [[ ${1:-} == "--update" ]]; then
     shift
+    update=1
     nix flake update --flake "$flake"
 fi
 
@@ -59,9 +61,11 @@ collect_garbage() {
     fi
 }
 
-# Drop old user generations before building so that we do not run out of disk
-# space halfway through an update. The system profile is cleaned afterwards.
-collect_garbage
+# Drop old user generations before building an update so that we do not run
+# out of disk space halfway through it. Everything else is cleaned afterwards.
+if ((update)); then
+    collect_garbage
+fi
 
 # home-manager manages itself once the configuration has been applied. Until
 # then use the version that is pinned in the flake.
@@ -84,6 +88,23 @@ if [[ -f "${internal}/default.nix" ]]; then
     fi
     export DOTFILES_INTERNAL="$internal"
     extra_args+=(--impure)
+fi
+
+# Build first, which takes about a second when nothing changed, and skip the
+# switch and the garbage collection, which scans the whole store, if the result
+# is the generation that is already active. Extra arguments always switch.
+# The flake keeps its inputs and the stdenv alive (see flake.nix), so the
+# garbage collection does not throw away what the next build needs.
+nix_args=(--max-jobs "$NIX_MAX_JOBS" --cores "$NIX_BUILD_CORES")
+if [[ -n ${DOTFILES_INTERNAL:-} ]]; then
+    nix_args+=(--impure)
+fi
+new="$(nix build --no-link --print-out-paths "${nix_args[@]}" \
+    "${flake}#homeConfigurations.\"${USER}\".activationPackage")"
+current="$(readlink -f "${XDG_STATE_HOME:-${HOME}/.local/state}/nix/profiles/home-manager" || true)"
+if (($# == 0)) && [[ $new == "$current" ]]; then
+    echo "renix: ${new} is already active"
+    exit 0
 fi
 
 "${home_manager[@]}" switch \

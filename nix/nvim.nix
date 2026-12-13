@@ -47,6 +47,12 @@ in
       };
     };
 
+    # programs.neovim generates an init.lua with the provider paths, but the
+    # nvim directory above shadows it, so it never ends up in the generation.
+    # Building it anyway fetches a python env and a C compiler on every change
+    # that the garbage collection in bin/renix then throws away again.
+    configFile."nvim/init.lua".enable = lib.mkForce false;
+
     dataFile = {
       "nvim/backup/.keep".text = "";
       "nvim/swap/.keep".text = "";
