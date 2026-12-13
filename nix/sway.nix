@@ -3,6 +3,9 @@
 {
   home.packages = [
     pkgs.i3status-rust
+    (pkgs.callPackage ./starscape.nix { })
+    # Scales the pictures downloaded by starscape.
+    pkgs.vips
   ];
 
   xdg = {
