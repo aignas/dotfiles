@@ -3,7 +3,8 @@
 {
   home.packages = [
     pkgs.i3status-rust
-    # Scales the pictures downloaded by bin/nasa-wallpaper.
+    (pkgs.callPackage ./starscape.nix { })
+    # Scales the pictures downloaded by starscape.
     pkgs.vips
   ];
 

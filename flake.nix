@@ -55,6 +55,9 @@
         # can be used before it is installed into the profile:
         #   nix run .#home-manager -- switch --flake .
         home-manager = home-manager.packages.${system}.default;
+
+        # The wallpaper changer, also installed by nix/sway.nix.
+        starscape = pkgs.callPackage ./nix/starscape.nix { };
       };
 
       apps.${system}.default = {
