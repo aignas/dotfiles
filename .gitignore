@@ -4,3 +4,5 @@
 /nix/home.nix
 # Private, employer-specific extension, see nix/internal.nix
 /internal
+# Other
+__pycache__/
