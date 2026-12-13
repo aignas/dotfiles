@@ -11,11 +11,13 @@ import json
 import os
 import pathlib
 import random
+import re
 import subprocess
 import sys
 import tempfile
 import urllib.parse
 import urllib.request
+from concurrent.futures import ThreadPoolExecutor
 
 API = "https://images-api.nasa.gov/search"
 # The library also has photos of people, rockets and buildings, so search for
@@ -32,7 +34,16 @@ TOPICS = [
 # Skip ground photography, e.g. from the Kennedy Space Center (KSC), which also
 # matches the topics.
 CENTERS = {"JPL", "GSFC", "STScI", "STScI (Webb)"}
-MIN_WIDTH = 1920
+# Wide enough for a 5K screen (5120x2880) or a 49" curved ultrawide
+# (5120x1440). Few pictures are that large, so several pages may be searched.
+MIN_WIDTH = 5120
+ATTEMPTS = 5
+# Words in the title or description of hardware photos and illustrations.
+EXCLUDE = re.compile(
+    r"spacecraft|clean ?room|engineer|technician|install|assembl|launch"
+    r"|artist|illustration|instrument|test",
+    re.IGNORECASE,
+)
 PAGE_SIZE = 100
 # The API refuses to page past the first 10000 results.
 MAX_PAGE = 10_000 // PAGE_SIZE
@@ -51,32 +62,57 @@ def _search(topic: str, page: int = 1) -> dict:
 
 
 def _https(url: str) -> str:
-    return "https://" + url.removeprefix("http://").removeprefix("https://")
+    """Use https and escape the path, which may contain spaces."""
+    path = url.removeprefix("http://").removeprefix("https://")
+    return "https://" + urllib.parse.quote(urllib.parse.unquote(path))
 
 
 def _pick() -> tuple[str, str]:
     """Return the title and the URL of the original image of a random item."""
-    topic = random.choice(TOPICS)
+    for _ in range(ATTEMPTS):
+        if found := _pick_from(random.choice(TOPICS)):
+            return found
+    raise RuntimeError(f"no image at least {MIN_WIDTH}px wide found")
+
+
+def _pick_from(topic: str) -> tuple[str, str] | None:
+    """Return a suitable image from a random page of results for the topic."""
     hits = _search(topic)["metadata"]["total_hits"]
     pages = min(MAX_PAGE, -(-hits // PAGE_SIZE))
     items = _search(topic, random.randint(1, pages))["items"]
     random.shuffle(items)
+    items = [
+        i["data"][0] | {"href": i["href"]} for i in items
+        if i["data"][0].get("center") in CENTERS
+        and not EXCLUDE.search(i["data"][0]["title"] + " "
+                               + i["data"][0].get("description", ""))
+    ]
+    # Each candidate needs two requests for its size, so check them in
+    # parallel and keep the first suitable one in the shuffled order.
+    pool = ThreadPoolExecutor(max_workers=16)
+    try:
+        for data, url in zip(items, pool.map(_large_image, items)):
+            if url:
+                return data["title"], url
+    finally:
+        # Do not wait for the remaining candidates once one is found.
+        pool.shutdown(wait=False, cancel_futures=True)
+    return None
 
-    for item in items:
-        data = item["data"][0]
-        if data.get("center") not in CENTERS:
-            continue
-        assets = _get_json(_https(item["href"]))
-        orig = [a for a in assets if a.endswith(("~orig.jpg", "~orig.png"))]
-        meta = [a for a in assets if a.endswith("/metadata.json")]
-        if not orig or not meta:
-            continue
-        meta = _get_json(_https(meta[0]))
-        width = meta.get("File:ImageWidth", 0)
-        height = meta.get("File:ImageHeight", 0)
-        if width >= MIN_WIDTH and width > height:
-            return data["title"], _https(orig[0])
-    raise RuntimeError(f"no image found for {topic!r}")
+
+def _large_image(data: dict) -> str | None:
+    """Return the URL of the original image if it is large and landscape."""
+    assets = _get_json(_https(data["href"]))
+    orig = [a for a in assets if a.endswith(("~orig.jpg", "~orig.png"))]
+    meta = [a for a in assets if a.endswith("/metadata.json")]
+    if not orig or not meta:
+        return None
+    meta = _get_json(_https(meta[0]))
+    width = meta.get("File:ImageWidth", 0)
+    height = meta.get("File:ImageHeight", 0)
+    if width >= MIN_WIDTH and width > height:
+        return _https(orig[0])
+    return None
 
 
 def _dest() -> pathlib.Path:
