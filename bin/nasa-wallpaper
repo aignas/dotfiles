@@ -1,15 +1,20 @@
 #!/usr/bin/env python3
 """Set a NASA/ESA/CSA space telescope picture as the sway wallpaper.
 
-The pictures come from the ESA/Webb and ESA/Hubble archives, which publish the
-press images of both telescopes at full resolution (CC BY 4.0). Only
-photographs that are large enough for a 5K screen (5120x2880) or a 49" curved
-ultrawide (5120x1440) are offered; charts, illustrations and annotated
+The pictures come from:
+
+- webb, hubble: the ESA/Webb and ESA/Hubble archives, which publish the press
+  images of both telescopes at full resolution (CC BY 4.0).
+- roman: the Nancy Grace Roman Space Telescope images on science.nasa.gov.
+
+Only photographs that are large enough for a 5K screen (5120x2880) or a 49"
+curved ultrawide (5120x1440) are offered; charts, illustrations and annotated
 versions are skipped.
 
-    nasa-wallpaper                  set a random picture
+    nasa-wallpaper                  set the newest picture
     nasa-wallpaper list -t webb     list the pictures, newest first
     nasa-wallpaper pick             choose one with fzf
+    nasa-wallpaper random           set a random picture
     nasa-wallpaper set webb:potm2611a
 
 The picture is saved to $XDG_DATA_HOME/sway/bg (default ~/.local/share/sway/bg),
@@ -20,31 +25,41 @@ import argparse
 import dataclasses
 import datetime
 import html
+import json
 import math
 import os
 import pathlib
 import random
 import re
 import shutil
+import struct
 import subprocess
 import sys
 import tempfile
 import urllib.error
+import urllib.parse
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 
-TELESCOPES = {
+ESA = {
     "webb": "https://esawebb.org",
     "hubble": "https://esahubble.org",
 }
+ROMAN = "https://science.nasa.gov/wp-json/wp/v2/media"
+TELESCOPES = [*ESA, "roman"]
 # Wide enough for a 5K screen or a 49" curved ultrawide. Larger pictures are
 # scaled down to cover this, so that sway does not have to load a 400
 # megapixel image.
 SCREEN = (5120, 2880)
-# Titles of annotated versions, charts and the like, which are not pretty.
+# Some panoramas are gigapixel images of more than a GB.
+MAX_BYTES = 300 << 20
+# Titles of annotated versions, charts, hardware photos and the like, which
+# are not pretty.
 EXCLUDE = re.compile(
     r"compass|annotated|label|spectrum|spectra|graph|chart|diagram|comparison"
-    r"|illustration|artist|impression|infographic|light curve|data|scale",
+    r"|illustration|artist|impression|infographic|light curve|data|scale"
+    r"|plot|screenshot|podcast|thumb|clean ?room|spacecraft|launch|still"
+    r"|portrait|grism",
     re.IGNORECASE,
 )
 USER_AGENT = "nasa-wallpaper (https://github.com/aignas/dotfiles)"
@@ -57,49 +72,73 @@ class Picture:
     title: str
     width: int
     height: int
+    page: str
+    url: str
     released: datetime.date | None = None
+    bytes: int = 0
 
     @property
     def key(self) -> str:
         return f"{self.telescope}:{self.id}"
 
-    @property
-    def page(self) -> str:
-        return f"{TELESCOPES[self.telescope]}/images/{self.id}/"
-
-    @property
-    def original(self) -> str:
-        host = TELESCOPES[self.telescope].replace("https://", "https://cdn.")
-        return f"{host}/archives/images/large/{self.id}.jpg"
-
     def __str__(self) -> str:
         date = self.released.isoformat() if self.released else "?"
         size = f"{self.width}x{self.height}"
-        return f"{date}  {self.key:<28} {size:>11}  {self.title}"
+        mb = f"{self.bytes / (1 << 20):.0f}M" if self.bytes else "?"
+        return f"{date}  {self.key:<20} {size:>11} {mb:>5}  {self.title}"
+
+
+def _suitable(pic: Picture) -> bool:
+    return (pic.width >= SCREEN[0] and pic.width > pic.height
+            and pic.bytes <= MAX_BYTES and not EXCLUDE.search(pic.title))
+
+
+def _open(url: str, **headers):
+    headers["User-Agent"] = USER_AGENT
+    return urllib.request.urlopen(urllib.request.Request(url, headers=headers),
+                                  timeout=60)
+
+
+def _content_length(url: str) -> int:
+    req = urllib.request.Request(url, method="HEAD",
+                                 headers={"User-Agent": USER_AGENT})
+    with urllib.request.urlopen(req, timeout=60) as resp:
+        return int(resp.headers.get("Content-Length") or 0)
 
 
 def _get(url: str) -> str:
-    req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
-    with urllib.request.urlopen(req, timeout=30) as resp:
+    with _open(url) as resp:
         return resp.read().decode()
 
 
-def _listing(telescope: str, page: int) -> list[Picture]:
+# ESA/Webb and ESA/Hubble
+
+
+def _esa(telescope: str, id_: str, title: str = "", width: int = 0,
+         height: int = 0) -> Picture:
+    host = ESA[telescope]
+    cdn = host.replace("https://", "https://cdn.")
+    return Picture(telescope, id_, title or id_, width, height,
+                   page=f"{host}/images/{id_}/",
+                   url=f"{cdn}/archives/images/large/{id_}.jpg")
+
+
+def _esa_listing(telescope: str, page: int) -> list[Picture]:
     """Return a page of the archive, newest first."""
-    text = _get(f"{TELESCOPES[telescope]}/images/page/{page}/?sort=-release_date")
+    text = _get(f"{ESA[telescope]}/images/page/{page}/?sort=-release_date")
     entries = re.findall(
         r"id: '([^']+)',\s*title: '((?:[^'\\]|\\.)*)',\s*"
         r"width: (\d+),\s*height: (\d+)",
         text,
     )
     return [
-        Picture(telescope, id_, html.unescape(title.replace("\\'", "'")),
-                int(w), int(h))
+        _esa(telescope, id_, html.unescape(title.replace("\\'", "'")),
+             int(w), int(h))
         for id_, title, w, h in entries
     ]
 
 
-def _fields(pic: Picture) -> dict[str, str]:
+def _esa_fields(pic: Picture) -> dict[str, str]:
     """Return the metadata from the side bar of the picture's page."""
     text = re.sub(r"(?s)<script.*?</script>", "", _get(pic.page))
     lines = [
@@ -114,33 +153,120 @@ def _fields(pic: Picture) -> dict[str, str]:
     } | {"Title": lines[0].split(" | ")[0] if lines else pic.id}
 
 
-def _details(pic: Picture) -> Picture | None:
-    """Add the release date, or return None if it is not an observation."""
-    fields = _fields(pic)
+def _esa_details(pic: Picture) -> Picture | None:
+    """Add the size and release date, or return None if it is not an
+    observation."""
+    fields = _esa_fields(pic)
     if fields.get("Type") != "Observation":
         return None
+    pic.title = fields["Title"]
+    if size := re.match(r"([\d,]+) x ([\d,]+) px", fields.get("Size", "")):
+        pic.width, pic.height = (int(s.replace(",", "")) for s in size.groups())
     if released := fields.get("Release date"):
         pic.released = datetime.datetime.strptime(
             released.split(",")[0], "%d %B %Y").date()
+    pic.bytes = _content_length(pic.url)
     return pic
 
 
-def _suitable(pic: Picture) -> bool:
-    return (pic.width >= SCREEN[0] and pic.width > pic.height
-            and not EXCLUDE.search(pic.title))
+# Nancy Grace Roman Space Telescope on science.nasa.gov
+
+
+def _image_size(url: str) -> tuple[int, int, int]:
+    """Read the width and height from the start of a JPEG or PNG file and
+    return them with the file size."""
+    with _open(url, Range="bytes=0-131071") as resp:
+        data = resp.read(131072)
+        total = int(resp.headers.get("Content-Range", "/0").rpartition("/")[2])
+    if data.startswith(b"\x89PNG"):
+        return (*struct.unpack(">II", data[16:24]), total)
+    # Walk the JPEG segments up to the start of frame, skipping the others,
+    # e.g. the EXIF thumbnail, by their length.
+    i = 2
+    while i + 9 < len(data) and data[i] == 0xFF:
+        marker = data[i + 1]
+        length = struct.unpack(">H", data[i + 2:i + 4])[0]
+        if 0xC0 <= marker <= 0xCF and marker not in (0xC4, 0xC8, 0xCC):
+            height, width = struct.unpack(">HH", data[i + 5:i + 9])
+            return width, height, total
+        i += 2 + length
+    return 0, 0, total
+
+
+def _roman(media: dict) -> Picture:
+    # dynamicimage serves a scaled down version, content/dam the original.
+    url = media["source_url"].replace("/dynamicimage/assets/", "/content/dam/")
+    return Picture(
+        "roman", str(media["id"]), html.unescape(media["title"]["rendered"]),
+        0, 0, page=media["link"], url=url,
+        released=datetime.date.fromisoformat(media["date"][:10]))
+
+
+def _roman_listing(page: int) -> list[Picture]:
+    """Return a page of Roman pictures, newest first."""
+    query = urllib.parse.urlencode({
+        "search": "roman",
+        "media_type": "image",
+        "orderby": "date",
+        "order": "desc",
+        "per_page": 100,
+        "page": page,
+        "_fields": "id,date,link,title,source_url",
+    })
+    return [
+        _roman(media) for media in json.loads(_get(f"{ROMAN}?{query}"))
+        if "/missions/rst/" in media["source_url"]
+        and media["source_url"].lower().endswith((".jpg", ".jpeg", ".png"))
+    ]
+
+
+def _roman_details(pic: Picture) -> Picture | None:
+    if EXCLUDE.search(pic.title):
+        return None
+    pic.width, pic.height, pic.bytes = _image_size(pic.url)
+    return pic
+
+
+# Common
 
 
 def find(telescopes: list[str], pages: int) -> list[Picture]:
     """Return the suitable pictures, newest first."""
     with ThreadPoolExecutor(max_workers=16) as pool:
-        listings = pool.map(
-            lambda tp: _listing(*tp),
-            [(t, p) for t in telescopes for p in range(1, pages + 1)])
+        jobs = [
+            (_esa_listing, (t, p)) if t in ESA else (_roman_listing, (p,))
+            for t in telescopes for p in range(1, pages + 1)
+        ]
+        listings = pool.map(lambda job: job[0](*job[1]), jobs)
+        # ESA listings know the size, Roman ones need a request for it.
         candidates = [pic for listing in listings for pic in listing
-                      if _suitable(pic)]
-        found = [pic for pic in pool.map(_details, candidates) if pic]
-    return sorted(found, key=lambda p: p.released or datetime.date.min,
-                  reverse=True)
+                      if pic.telescope == "roman" or _suitable(pic)]
+        details = pool.map(
+            lambda p: _esa_details(p) if p.telescope in ESA
+            else _roman_details(p), candidates)
+        found = [pic for pic in details if pic and _suitable(pic)]
+
+    # The same picture is sometimes uploaded as JPEG and PNG.
+    unique = {(p.telescope, p.title, p.width, p.height): p for p in found}
+    return sorted(unique.values(),
+                  key=lambda p: p.released or datetime.date.min, reverse=True)
+
+
+def _by_key(key: str) -> Picture:
+    telescope, _, id_ = key.rpartition(":")
+    for t in [telescope] if telescope else list(ESA):
+        try:
+            if t == "roman":
+                pic = _roman(json.loads(_get(f"{ROMAN}/{id_}")))
+                pic.width, pic.height, pic.bytes = _image_size(pic.url)
+                return pic
+            if t in ESA:
+                pic = _esa(t, id_)
+                _esa_details(pic) or _esa_fields(pic)
+                return pic
+        except urllib.error.HTTPError:
+            continue
+    raise SystemExit(f"nasa-wallpaper: no picture {key!r}")
 
 
 def _dest() -> pathlib.Path:
@@ -183,11 +309,8 @@ def apply(pic: Picture) -> None:
     print(f"{pic.title} ({pic.width}x{pic.height})\n{pic.page}", flush=True)
 
     with tempfile.TemporaryDirectory(dir=dest.parent) as tmp:
-        orig = pathlib.Path(tmp) / "orig.jpg"
-        req = urllib.request.Request(pic.original,
-                                     headers={"User-Agent": USER_AGENT})
-        with urllib.request.urlopen(req, timeout=300) as resp, \
-                orig.open("wb") as out:
+        orig = pathlib.Path(tmp) / "orig"
+        with _open(pic.url) as resp, orig.open("wb") as out:
             shutil.copyfileobj(resp, out, 1 << 20)
 
         # Rename, so that sway never sees a partially written file.
@@ -196,22 +319,6 @@ def apply(pic: Picture) -> None:
     if os.environ.get("SWAYSOCK"):
         subprocess.run(["swaymsg", "output", "*", "bg", str(dest), "fill"],
                        check=True, stdout=subprocess.DEVNULL)
-
-
-def _by_key(key: str) -> Picture:
-    telescope, _, id_ = key.rpartition(":")
-    for t in [telescope] if telescope else list(TELESCOPES):
-        pic = Picture(t, id_, id_, 0, 0)
-        try:
-            fields = _fields(pic)
-        except urllib.error.HTTPError:
-            continue
-        pic.title = fields["Title"]
-        if size := re.match(r"([\d,]+) x ([\d,]+) px", fields.get("Size", "")):
-            pic.width, pic.height = (int(s.replace(",", ""))
-                                     for s in size.groups())
-        return pic
-    raise SystemExit(f"nasa-wallpaper: no picture {key!r}")
 
 
 def _pick(pics: list[Picture]) -> Picture | None:
@@ -234,16 +341,16 @@ def main() -> int:
     parser = argparse.ArgumentParser(
         description=__doc__,
         formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("command", nargs="?", default="random",
-                        choices=["random", "list", "pick", "set"])
+    parser.add_argument("command", nargs="?", default="latest",
+                        choices=["latest", "random", "list", "pick", "set"])
     parser.add_argument("id", nargs="?",
                         help="picture for `set`, e.g. webb:potm2611a")
     parser.add_argument("-t", "--telescope", action="append",
-                        choices=list(TELESCOPES),
+                        choices=TELESCOPES,
                         help="only this telescope, can be repeated")
     parser.add_argument("-p", "--pages", type=int, default=3,
-                        help="archive pages of 50 pictures to search per "
-                        "telescope (default: %(default)s)")
+                        help="archive pages to search per telescope "
+                        "(default: %(default)s)")
     args = parser.parse_args()
 
     if args.command == "set":
@@ -252,7 +359,7 @@ def main() -> int:
         apply(_by_key(args.id))
         return 0
 
-    pics = find(args.telescope or list(TELESCOPES), args.pages)
+    pics = find(args.telescope or TELESCOPES, args.pages)
     if not pics:
         raise SystemExit(
             "nasa-wallpaper: no suitable picture found, try more --pages")
@@ -263,8 +370,10 @@ def main() -> int:
     elif args.command == "pick":
         if pic := _pick(pics):
             apply(pic)
-    else:
+    elif args.command == "random":
         apply(random.choice(pics))
+    else:
+        apply(pics[0])
     return 0
 
 
