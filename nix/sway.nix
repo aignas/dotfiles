@@ -3,6 +3,8 @@
 {
   home.packages = [
     pkgs.i3status-rust
+    # Scales the pictures downloaded by bin/nasa-wallpaper.
+    pkgs.vips
   ];
 
   xdg = {

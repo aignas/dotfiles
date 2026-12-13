@@ -1,118 +1,146 @@
 #!/usr/bin/env python3
-"""Set a random space picture from the NASA Image and Video Library as the
-sway wallpaper.
+"""Set a NASA/ESA/CSA space telescope picture as the sway wallpaper.
 
-The image is saved to $XDG_DATA_HOME/sway/bg (default ~/.local/share/sway/bg),
-which sway/config loads on start-up. See https://images.nasa.gov, the API needs
-no key.
+The pictures come from the ESA/Webb and ESA/Hubble archives, which publish the
+press images of both telescopes at full resolution (CC BY 4.0). Only
+photographs that are large enough for a 5K screen (5120x2880) or a 49" curved
+ultrawide (5120x1440) are offered; charts, illustrations and annotated
+versions are skipped.
+
+    nasa-wallpaper                  set a random picture
+    nasa-wallpaper list -t webb     list the pictures, newest first
+    nasa-wallpaper pick             choose one with fzf
+    nasa-wallpaper set webb:potm2611a
+
+The picture is saved to $XDG_DATA_HOME/sway/bg (default ~/.local/share/sway/bg),
+which sway/config loads on start-up.
 """
 
-import json
+import argparse
+import dataclasses
+import datetime
+import html
+import math
 import os
 import pathlib
 import random
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
-import urllib.parse
+import urllib.error
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 
-API = "https://images-api.nasa.gov/search"
-# The library also has photos of people, rockets and buildings, so search for
-# topics that make good wallpapers.
-TOPICS = [
-    "nebula",
-    "galaxy",
-    "star cluster",
-    "supernova",
-    "aurora",
-    "jupiter",
-    "saturn",
-]
-# Skip ground photography, e.g. from the Kennedy Space Center (KSC), which also
-# matches the topics.
-CENTERS = {"JPL", "GSFC", "STScI", "STScI (Webb)"}
-# Wide enough for a 5K screen (5120x2880) or a 49" curved ultrawide
-# (5120x1440). Few pictures are that large, so several pages may be searched.
-MIN_WIDTH = 5120
-ATTEMPTS = 5
-# Words in the title or description of hardware photos and illustrations.
+TELESCOPES = {
+    "webb": "https://esawebb.org",
+    "hubble": "https://esahubble.org",
+}
+# Wide enough for a 5K screen or a 49" curved ultrawide. Larger pictures are
+# scaled down to cover this, so that sway does not have to load a 400
+# megapixel image.
+SCREEN = (5120, 2880)
+# Titles of annotated versions, charts and the like, which are not pretty.
 EXCLUDE = re.compile(
-    r"spacecraft|clean ?room|engineer|technician|install|assembl|launch"
-    r"|artist|illustration|instrument|test",
+    r"compass|annotated|label|spectrum|spectra|graph|chart|diagram|comparison"
+    r"|illustration|artist|impression|infographic|light curve|data|scale",
     re.IGNORECASE,
 )
-PAGE_SIZE = 100
-# The API refuses to page past the first 10000 results.
-MAX_PAGE = 10_000 // PAGE_SIZE
+USER_AGENT = "nasa-wallpaper (https://github.com/aignas/dotfiles)"
 
 
-def _get_json(url: str, **params):
-    if params:
-        url = f"{url}?{urllib.parse.urlencode(params)}"
-    with urllib.request.urlopen(url, timeout=30) as resp:
-        return json.load(resp)
+@dataclasses.dataclass
+class Picture:
+    telescope: str
+    id: str
+    title: str
+    width: int
+    height: int
+    released: datetime.date | None = None
+
+    @property
+    def key(self) -> str:
+        return f"{self.telescope}:{self.id}"
+
+    @property
+    def page(self) -> str:
+        return f"{TELESCOPES[self.telescope]}/images/{self.id}/"
+
+    @property
+    def original(self) -> str:
+        host = TELESCOPES[self.telescope].replace("https://", "https://cdn.")
+        return f"{host}/archives/images/large/{self.id}.jpg"
+
+    def __str__(self) -> str:
+        date = self.released.isoformat() if self.released else "?"
+        size = f"{self.width}x{self.height}"
+        return f"{date}  {self.key:<28} {size:>11}  {self.title}"
 
 
-def _search(topic: str, page: int = 1) -> dict:
-    return _get_json(API, q=topic, media_type="image", page_size=PAGE_SIZE,
-                     page=page)["collection"]
+def _get(url: str) -> str:
+    req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
+    with urllib.request.urlopen(req, timeout=30) as resp:
+        return resp.read().decode()
 
 
-def _https(url: str) -> str:
-    """Use https and escape the path, which may contain spaces."""
-    path = url.removeprefix("http://").removeprefix("https://")
-    return "https://" + urllib.parse.quote(urllib.parse.unquote(path))
-
-
-def _pick() -> tuple[str, str]:
-    """Return the title and the URL of the original image of a random item."""
-    for _ in range(ATTEMPTS):
-        if found := _pick_from(random.choice(TOPICS)):
-            return found
-    raise RuntimeError(f"no image at least {MIN_WIDTH}px wide found")
-
-
-def _pick_from(topic: str) -> tuple[str, str] | None:
-    """Return a suitable image from a random page of results for the topic."""
-    hits = _search(topic)["metadata"]["total_hits"]
-    pages = min(MAX_PAGE, -(-hits // PAGE_SIZE))
-    items = _search(topic, random.randint(1, pages))["items"]
-    random.shuffle(items)
-    items = [
-        i["data"][0] | {"href": i["href"]} for i in items
-        if i["data"][0].get("center") in CENTERS
-        and not EXCLUDE.search(i["data"][0]["title"] + " "
-                               + i["data"][0].get("description", ""))
+def _listing(telescope: str, page: int) -> list[Picture]:
+    """Return a page of the archive, newest first."""
+    text = _get(f"{TELESCOPES[telescope]}/images/page/{page}/?sort=-release_date")
+    entries = re.findall(
+        r"id: '([^']+)',\s*title: '((?:[^'\\]|\\.)*)',\s*"
+        r"width: (\d+),\s*height: (\d+)",
+        text,
+    )
+    return [
+        Picture(telescope, id_, html.unescape(title.replace("\\'", "'")),
+                int(w), int(h))
+        for id_, title, w, h in entries
     ]
-    # Each candidate needs two requests for its size, so check them in
-    # parallel and keep the first suitable one in the shuffled order.
-    pool = ThreadPoolExecutor(max_workers=16)
-    try:
-        for data, url in zip(items, pool.map(_large_image, items)):
-            if url:
-                return data["title"], url
-    finally:
-        # Do not wait for the remaining candidates once one is found.
-        pool.shutdown(wait=False, cancel_futures=True)
-    return None
 
 
-def _large_image(data: dict) -> str | None:
-    """Return the URL of the original image if it is large and landscape."""
-    assets = _get_json(_https(data["href"]))
-    orig = [a for a in assets if a.endswith(("~orig.jpg", "~orig.png"))]
-    meta = [a for a in assets if a.endswith("/metadata.json")]
-    if not orig or not meta:
+def _fields(pic: Picture) -> dict[str, str]:
+    """Return the metadata from the side bar of the picture's page."""
+    text = re.sub(r"(?s)<script.*?</script>", "", _get(pic.page))
+    lines = [
+        line.strip()
+        for line in html.unescape(re.sub(r"<[^>]+>", "\n", text)).splitlines()
+        if line.strip()
+    ]
+    return {
+        line[:-1]: value
+        for line, value in zip(lines, lines[1:])
+        if line.endswith(":")
+    } | {"Title": lines[0].split(" | ")[0] if lines else pic.id}
+
+
+def _details(pic: Picture) -> Picture | None:
+    """Add the release date, or return None if it is not an observation."""
+    fields = _fields(pic)
+    if fields.get("Type") != "Observation":
         return None
-    meta = _get_json(_https(meta[0]))
-    width = meta.get("File:ImageWidth", 0)
-    height = meta.get("File:ImageHeight", 0)
-    if width >= MIN_WIDTH and width > height:
-        return _https(orig[0])
-    return None
+    if released := fields.get("Release date"):
+        pic.released = datetime.datetime.strptime(
+            released.split(",")[0], "%d %B %Y").date()
+    return pic
+
+
+def _suitable(pic: Picture) -> bool:
+    return (pic.width >= SCREEN[0] and pic.width > pic.height
+            and not EXCLUDE.search(pic.title))
+
+
+def find(telescopes: list[str], pages: int) -> list[Picture]:
+    """Return the suitable pictures, newest first."""
+    with ThreadPoolExecutor(max_workers=16) as pool:
+        listings = pool.map(
+            lambda tp: _listing(*tp),
+            [(t, p) for t in telescopes for p in range(1, pages + 1)])
+        candidates = [pic for listing in listings for pic in listing
+                      if _suitable(pic)]
+        found = [pic for pic in pool.map(_details, candidates) if pic]
+    return sorted(found, key=lambda p: p.released or datetime.date.min,
+                  reverse=True)
 
 
 def _dest() -> pathlib.Path:
@@ -120,31 +148,104 @@ def _dest() -> pathlib.Path:
     return pathlib.Path(data) / "sway" / "bg"
 
 
-def _download(url: str, dest: pathlib.Path) -> None:
-    dest.parent.mkdir(parents=True, exist_ok=True)
-    # Write next to the destination and rename, so that sway never sees a
-    # partially downloaded file.
-    with tempfile.NamedTemporaryFile(dir=dest.parent, delete=False) as tmp:
-        try:
-            with urllib.request.urlopen(url, timeout=120) as resp:
-                while chunk := resp.read(1 << 16):
-                    tmp.write(chunk)
-            tmp.close()
-            os.replace(tmp.name, dest)
-        except BaseException:
-            os.unlink(tmp.name)
-            raise
-
-
-def main() -> int:
-    title, url = _pick()
+def apply(pic: Picture) -> None:
     dest = _dest()
-    _download(url, dest)
-    print(f"{title}\n{url}\n-> {dest}")
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    print(f"{pic.title} ({pic.width}x{pic.height})\n{pic.page}", flush=True)
+
+    with tempfile.TemporaryDirectory(dir=dest.parent) as tmp:
+        orig = pathlib.Path(tmp) / "orig.jpg"
+        req = urllib.request.Request(pic.original,
+                                     headers={"User-Agent": USER_AGENT})
+        with urllib.request.urlopen(req, timeout=300) as resp, \
+                orig.open("wb") as out:
+            shutil.copyfileobj(resp, out, 1 << 20)
+
+        # Scale down to just cover the screen, `fill` crops the rest.
+        scale = max(SCREEN[0] / pic.width, SCREEN[1] / pic.height)
+        out = pathlib.Path(tmp) / "bg.jpg"
+        if scale < 1 and shutil.which("vips"):
+            width = math.ceil(pic.width * scale)
+            subprocess.run(["vips", "thumbnail", orig, f"{out}[Q=92]",
+                            str(width), "--height", str(10 * SCREEN[1]),
+                            "--size", "down"], check=True)
+        else:
+            out = orig
+        # Rename, so that sway never sees a partially written file.
+        os.replace(out, dest)
 
     if os.environ.get("SWAYSOCK"):
         subprocess.run(["swaymsg", "output", "*", "bg", str(dest), "fill"],
                        check=True, stdout=subprocess.DEVNULL)
+
+
+def _by_key(key: str) -> Picture:
+    telescope, _, id_ = key.rpartition(":")
+    for t in [telescope] if telescope else list(TELESCOPES):
+        pic = Picture(t, id_, id_, 0, 0)
+        try:
+            fields = _fields(pic)
+        except urllib.error.HTTPError:
+            continue
+        pic.title = fields["Title"]
+        if size := re.match(r"([\d,]+) x ([\d,]+) px", fields.get("Size", "")):
+            pic.width, pic.height = (int(s.replace(",", ""))
+                                     for s in size.groups())
+        return pic
+    raise SystemExit(f"nasa-wallpaper: no picture {key!r}")
+
+
+def _pick(pics: list[Picture]) -> Picture | None:
+    lines = [str(p) for p in pics]
+    if shutil.which("fzf"):
+        res = subprocess.run(["fzf", "--no-sort", "--prompt", "wallpaper> "],
+                             input="\n".join(lines), text=True,
+                             stdout=subprocess.PIPE)
+        if res.returncode != 0:
+            return None
+        return pics[lines.index(res.stdout.rstrip("\n"))]
+
+    for i, line in enumerate(lines, 1):
+        print(f"{i:3} {line}")
+    choice = input("wallpaper> ").strip()
+    return pics[int(choice) - 1] if choice else None
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(
+        description=__doc__,
+        formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("command", nargs="?", default="random",
+                        choices=["random", "list", "pick", "set"])
+    parser.add_argument("id", nargs="?",
+                        help="picture for `set`, e.g. webb:potm2611a")
+    parser.add_argument("-t", "--telescope", action="append",
+                        choices=list(TELESCOPES),
+                        help="only this telescope, can be repeated")
+    parser.add_argument("-p", "--pages", type=int, default=3,
+                        help="archive pages of 50 pictures to search per "
+                        "telescope (default: %(default)s)")
+    args = parser.parse_args()
+
+    if args.command == "set":
+        if not args.id:
+            parser.error("set needs a picture id")
+        apply(_by_key(args.id))
+        return 0
+
+    pics = find(args.telescope or list(TELESCOPES), args.pages)
+    if not pics:
+        raise SystemExit(
+            "nasa-wallpaper: no suitable picture found, try more --pages")
+
+    if args.command == "list":
+        for pic in pics:
+            print(pic)
+    elif args.command == "pick":
+        if pic := _pick(pics):
+            apply(pic)
+    else:
+        apply(random.choice(pics))
     return 0
 
 
