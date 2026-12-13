@@ -1,0 +1,116 @@
+#!/usr/bin/env python3
+"""Set a random space picture from the NASA Image and Video Library as the
+sway wallpaper.
+
+The image is saved to $XDG_DATA_HOME/sway/bg (default ~/.local/share/sway/bg),
+which sway/config loads on start-up. See https://images.nasa.gov, the API needs
+no key.
+"""
+
+import json
+import os
+import pathlib
+import random
+import subprocess
+import sys
+import tempfile
+import urllib.parse
+import urllib.request
+
+API = "https://images-api.nasa.gov/search"
+# The library also has photos of people, rockets and buildings, so search for
+# topics that make good wallpapers.
+TOPICS = [
+    "nebula",
+    "galaxy",
+    "star cluster",
+    "supernova",
+    "aurora",
+    "jupiter",
+    "saturn",
+]
+# Skip ground photography, e.g. from the Kennedy Space Center (KSC), which also
+# matches the topics.
+CENTERS = {"JPL", "GSFC", "STScI", "STScI (Webb)"}
+MIN_WIDTH = 1920
+PAGE_SIZE = 100
+# The API refuses to page past the first 10000 results.
+MAX_PAGE = 10_000 // PAGE_SIZE
+
+
+def _get_json(url: str, **params):
+    if params:
+        url = f"{url}?{urllib.parse.urlencode(params)}"
+    with urllib.request.urlopen(url, timeout=30) as resp:
+        return json.load(resp)
+
+
+def _search(topic: str, page: int = 1) -> dict:
+    return _get_json(API, q=topic, media_type="image", page_size=PAGE_SIZE,
+                     page=page)["collection"]
+
+
+def _https(url: str) -> str:
+    return "https://" + url.removeprefix("http://").removeprefix("https://")
+
+
+def _pick() -> tuple[str, str]:
+    """Return the title and the URL of the original image of a random item."""
+    topic = random.choice(TOPICS)
+    hits = _search(topic)["metadata"]["total_hits"]
+    pages = min(MAX_PAGE, -(-hits // PAGE_SIZE))
+    items = _search(topic, random.randint(1, pages))["items"]
+    random.shuffle(items)
+
+    for item in items:
+        data = item["data"][0]
+        if data.get("center") not in CENTERS:
+            continue
+        assets = _get_json(_https(item["href"]))
+        orig = [a for a in assets if a.endswith(("~orig.jpg", "~orig.png"))]
+        meta = [a for a in assets if a.endswith("/metadata.json")]
+        if not orig or not meta:
+            continue
+        meta = _get_json(_https(meta[0]))
+        width = meta.get("File:ImageWidth", 0)
+        height = meta.get("File:ImageHeight", 0)
+        if width >= MIN_WIDTH and width > height:
+            return data["title"], _https(orig[0])
+    raise RuntimeError(f"no image found for {topic!r}")
+
+
+def _dest() -> pathlib.Path:
+    data = os.environ.get("XDG_DATA_HOME") or pathlib.Path.home() / ".local/share"
+    return pathlib.Path(data) / "sway" / "bg"
+
+
+def _download(url: str, dest: pathlib.Path) -> None:
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    # Write next to the destination and rename, so that sway never sees a
+    # partially downloaded file.
+    with tempfile.NamedTemporaryFile(dir=dest.parent, delete=False) as tmp:
+        try:
+            with urllib.request.urlopen(url, timeout=120) as resp:
+                while chunk := resp.read(1 << 16):
+                    tmp.write(chunk)
+            tmp.close()
+            os.replace(tmp.name, dest)
+        except BaseException:
+            os.unlink(tmp.name)
+            raise
+
+
+def main() -> int:
+    title, url = _pick()
+    dest = _dest()
+    _download(url, dest)
+    print(f"{title}\n{url}\n-> {dest}")
+
+    if os.environ.get("SWAYSOCK"):
+        subprocess.run(["swaymsg", "output", "*", "bg", str(dest), "fill"],
+                       check=True, stdout=subprocess.DEVNULL)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

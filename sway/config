@@ -40,6 +40,8 @@ exec "dbus-update-activation-environment --systemd WAYLAND_DISPLAY XDG_CURRENT_D
 exec_always "pkill kanshi; ~/.nix-profile/bin/kanshi"
 exec_always "pkill fcitx5; fcitx5"
 output * bg ~/.config/sway/bg.jpg fill
+# Prefer the last random NASA picture downloaded by `nasa-wallpaper`.
+exec_always "test -f ~/.local/share/sway/bg && swaymsg output '*' bg ~/.local/share/sway/bg fill"
 
 # screen backlight, first set min and restore previous
 bindsym XF86MonBrightnessUp   exec "brightnessctl s 5%+"
