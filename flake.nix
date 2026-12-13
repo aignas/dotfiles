@@ -15,7 +15,21 @@
       pkgs = nixpkgs.legacyPackages.${system};
       mkHome = module: home-manager.lib.homeManagerConfiguration {
         inherit pkgs;
-        modules = [ module ./nix/internal.nix ];
+        modules = [
+          module
+          ./nix/internal.nix
+          {
+            # bin/renix collects garbage on every run. Keep what the next
+            # switch needs reachable from the current generation, so that it
+            # neither refetches the nixpkgs source nor the stdenv for the
+            # trivial local builds. Older inputs are still collected.
+            home.extraDependencies = [
+              nixpkgs
+              home-manager
+              pkgs.stdenvNoCC
+            ];
+          }
+        ];
       };
     in
     {
