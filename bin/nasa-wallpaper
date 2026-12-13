@@ -148,6 +148,35 @@ def _dest() -> pathlib.Path:
     return pathlib.Path(data) / "sway" / "bg"
 
 
+def _resize(orig: pathlib.Path) -> pathlib.Path:
+    """Scale the picture down to just cover SCREEN, `fill` crops the rest.
+
+    The size is read from the downloaded file, as the archive metadata may
+    describe a different version of the picture.
+    """
+    if not shutil.which("vips"):
+        print("nasa-wallpaper: vips not found, using the picture unscaled",
+              file=sys.stderr)
+        return orig
+
+    def header(field: str) -> int:
+        return int(subprocess.run(["vipsheader", "-f", field, orig],
+                                  check=True, capture_output=True,
+                                  text=True).stdout)
+
+    width, height = header("width"), header("height")
+    scale = max(SCREEN[0] / width, SCREEN[1] / height)
+    if scale >= 1:
+        return orig
+
+    out = orig.with_name("bg.jpg")
+    subprocess.run(["vips", "thumbnail", orig, f"{out}[Q=92]",
+                    str(math.ceil(width * scale)),
+                    "--height", str(math.ceil(height * scale)),
+                    "--size", "down"], check=True)
+    return out
+
+
 def apply(pic: Picture) -> None:
     dest = _dest()
     dest.parent.mkdir(parents=True, exist_ok=True)
@@ -161,18 +190,8 @@ def apply(pic: Picture) -> None:
                 orig.open("wb") as out:
             shutil.copyfileobj(resp, out, 1 << 20)
 
-        # Scale down to just cover the screen, `fill` crops the rest.
-        scale = max(SCREEN[0] / pic.width, SCREEN[1] / pic.height)
-        out = pathlib.Path(tmp) / "bg.jpg"
-        if scale < 1 and shutil.which("vips"):
-            width = math.ceil(pic.width * scale)
-            subprocess.run(["vips", "thumbnail", orig, f"{out}[Q=92]",
-                            str(width), "--height", str(10 * SCREEN[1]),
-                            "--size", "down"], check=True)
-        else:
-            out = orig
         # Rename, so that sway never sees a partially written file.
-        os.replace(out, dest)
+        os.replace(_resize(orig), dest)
 
     if os.environ.get("SWAYSOCK"):
         subprocess.run(["swaymsg", "output", "*", "bg", str(dest), "fill"],
