@@ -5,6 +5,8 @@ The pictures come from:
 
 - webb, hubble: the ESA/Webb and ESA/Hubble archives, which publish the press
   images of both telescopes at full resolution (CC BY 4.0).
+- eso: the European Southern Observatory (VLT, VISTA, VST, ALMA).
+- noirlab: NSF NOIRLab (Rubin Observatory, Gemini, Kitt Peak, CTIO).
 - roman: the Nancy Grace Roman Space Telescope images on science.nasa.gov.
 
 Only photographs that are large enough for a 5K screen (5120x2880) or a 49"
@@ -22,6 +24,8 @@ which sway/config loads on start-up.
 """
 
 import argparse
+import collections
+import contextlib
 import dataclasses
 import datetime
 import html
@@ -36,14 +40,33 @@ import struct
 import subprocess
 import sys
 import tempfile
+import threading
 import urllib.error
 import urllib.parse
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 
+@dataclasses.dataclass(frozen=True)
+class Archive:
+    """An archive that runs djangoplicity, like ESA/Webb."""
+    site: str
+    # The full resolution JPEG of a picture with the given id.
+    large: str
+    # The path of a listing page with the given number.
+    listing: str = "images/page/{}/"
+
+
 ESA = {
-    "webb": "https://esawebb.org",
-    "hubble": "https://esahubble.org",
+    "webb": Archive("https://esawebb.org",
+                    "https://cdn.esawebb.org/archives/images/large/{}.jpg"),
+    "hubble": Archive("https://esahubble.org",
+                      "https://cdn.esahubble.org/archives/images/large/{}.jpg"),
+    "eso": Archive("https://www.eso.org/public",
+                   "https://cdn.eso.org/images/large/{}.jpg",
+                   listing="images/list/{}/"),
+    "noirlab": Archive(
+        "https://noirlab.edu/public",
+        "https://storage.noirlab.edu/media/archives/images/large/{}.jpg"),
 }
 ROMAN = "https://science.nasa.gov/wp-json/wp/v2/media"
 TELESCOPES = [*ESA, "roman"]
@@ -53,6 +76,8 @@ TELESCOPES = [*ESA, "roman"]
 SCREEN = (5120, 2880)
 # Some panoramas are gigapixel images of more than a GB.
 MAX_BYTES = 300 << 20
+# Compressed bytes per pixel, below which a picture is mostly empty.
+MIN_DENSITY = 0.02
 # Titles of annotated versions, charts, hardware photos and the like, which
 # are not pretty.
 EXCLUDE = re.compile(
@@ -89,20 +114,32 @@ class Picture:
 
 
 def _suitable(pic: Picture) -> bool:
+    pixels = pic.width * pic.height
     return (pic.width >= SCREEN[0] and pic.width > pic.height
-            and pic.bytes <= MAX_BYTES and not EXCLUDE.search(pic.title))
+            and pic.bytes <= MAX_BYTES
+            # Mostly black, e.g. a single X-ray or radio layer of a
+            # multi-wavelength image.
+            and not (pic.bytes and pixels and pic.bytes / pixels < MIN_DENSITY)
+            and not EXCLUDE.search(pic.title))
 
 
-def _open(url: str, **headers):
+# Be gentle with each site: NOIRLab's firewall challenges bursts of requests.
+_HOST_LIMITS = collections.defaultdict(lambda: threading.Semaphore(4))
+
+
+@contextlib.contextmanager
+def _open(url: str, method: str = "GET", **headers):
     headers["User-Agent"] = USER_AGENT
-    return urllib.request.urlopen(urllib.request.Request(url, headers=headers),
-                                  timeout=60)
+    req = urllib.request.Request(url, method=method, headers=headers)
+    with _HOST_LIMITS[urllib.parse.urlsplit(url).hostname]:
+        with urllib.request.urlopen(req, timeout=60) as resp:
+            if resp.headers.get("x-amzn-waf-action"):
+                raise OSError(f"{url}: rate limited by the site, try later")
+            yield resp
 
 
 def _content_length(url: str) -> int:
-    req = urllib.request.Request(url, method="HEAD",
-                                 headers={"User-Agent": USER_AGENT})
-    with urllib.request.urlopen(req, timeout=60) as resp:
+    with _open(url, method="HEAD") as resp:
         return int(resp.headers.get("Content-Length") or 0)
 
 
@@ -111,21 +148,22 @@ def _get(url: str) -> str:
         return resp.read().decode()
 
 
-# ESA/Webb and ESA/Hubble
+# ESA/Webb, ESA/Hubble, ESO and NOIRLab
 
 
 def _esa(telescope: str, id_: str, title: str = "", width: int = 0,
          height: int = 0) -> Picture:
-    host = ESA[telescope]
-    cdn = host.replace("https://", "https://cdn.")
+    archive = ESA[telescope]
     return Picture(telescope, id_, title or id_, width, height,
-                   page=f"{host}/images/{id_}/",
-                   url=f"{cdn}/archives/images/large/{id_}.jpg")
+                   page=f"{archive.site}/images/{id_}/",
+                   url=archive.large.format(id_))
 
 
 def _esa_listing(telescope: str, page: int) -> list[Picture]:
     """Return a page of the archive, newest first."""
-    text = _get(f"{ESA[telescope]}/images/page/{page}/?sort=-release_date")
+    archive = ESA[telescope]
+    path = archive.listing.format(page)
+    text = _get(f"{archive.site}/{path}?sort=-release_date")
     entries = re.findall(
         r"id: '([^']+)',\s*title: '((?:[^'\\]|\\.)*)',\s*"
         r"width: (\d+),\s*height: (\d+)",
@@ -153,18 +191,38 @@ def _esa_fields(pic: Picture) -> dict[str, str]:
     } | {"Title": lines[0].split(" | ")[0] if lines else pic.id}
 
 
+def _date(text: str) -> datetime.date | None:
+    """Parse "3 December 2026, 10:00" or "Dec. 11, 2026, 6 p.m."."""
+    if m := re.match(r"(\d+) (\w+) (\d{4})", text):
+        day, month, year = m.groups()
+    elif m := re.match(r"(\w+)\.? (\d+), (\d{4})", text):
+        month, day, year = m.groups()
+    else:
+        return None
+    try:
+        return datetime.datetime.strptime(
+            f"{day} {month[:3]} {year}", "%d %b %Y").date()
+    except ValueError:
+        return None
+
+
 def _esa_details(pic: Picture) -> Picture | None:
     """Add the size and release date, or return None if it is not an
     observation."""
     fields = _esa_fields(pic)
-    if fields.get("Type") != "Observation":
+    # ESA/Webb, ESA/Hubble and NOIRLab call photographs "Observation". ESO
+    # uses the type for the subject, e.g. "Nebula : Type : Star Formation",
+    # leaves it empty for artwork and starts with "Unspecified" for
+    # photographs of people and hardware.
+    kind = fields.get("Type", "")
+    if kind != "Observation" and (" : " not in kind
+                                  or kind.startswith("Unspecified")):
         return None
     pic.title = fields["Title"]
     if size := re.match(r"([\d,]+) x ([\d,]+) px", fields.get("Size", "")):
         pic.width, pic.height = (int(s.replace(",", "")) for s in size.groups())
     if released := fields.get("Release date"):
-        pic.released = datetime.datetime.strptime(
-            released.split(",")[0], "%d %B %Y").date()
+        pic.released = _date(released)
     pic.bytes = _content_length(pic.url)
     return pic
 
@@ -230,6 +288,15 @@ def _roman_details(pic: Picture) -> Picture | None:
 # Common
 
 
+def _try(fn, args):
+    """Call fn, so that one unavailable archive does not stop the others."""
+    try:
+        return fn(*args)
+    except (OSError, ValueError) as e:
+        print(f"nasa-wallpaper: {fn.__name__}{args}: {e}", file=sys.stderr)
+        return [] if fn.__name__.endswith("listing") else None
+
+
 def find(telescopes: list[str], pages: int) -> list[Picture]:
     """Return the suitable pictures, newest first."""
     with ThreadPoolExecutor(max_workers=16) as pool:
@@ -237,13 +304,13 @@ def find(telescopes: list[str], pages: int) -> list[Picture]:
             (_esa_listing, (t, p)) if t in ESA else (_roman_listing, (p,))
             for t in telescopes for p in range(1, pages + 1)
         ]
-        listings = pool.map(lambda job: job[0](*job[1]), jobs)
+        listings = pool.map(lambda job: _try(*job), jobs)
         # ESA listings know the size, Roman ones need a request for it.
         candidates = [pic for listing in listings for pic in listing
                       if pic.telescope == "roman" or _suitable(pic)]
         details = pool.map(
-            lambda p: _esa_details(p) if p.telescope in ESA
-            else _roman_details(p), candidates)
+            lambda p: _try(_esa_details if p.telescope in ESA
+                           else _roman_details, (p,)), candidates)
         found = [pic for pic in details if pic and _suitable(pic)]
 
     # The same picture is sometimes uploaded as JPEG and PNG.
