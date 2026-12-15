@@ -33,7 +33,6 @@ _install() {
         fcitx5
         fcitx5-mozc
         fonts-font-awesome
-        fonts-hack-ttf
         grim
         kanshi
         mako-notifier
