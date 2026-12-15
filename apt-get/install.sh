@@ -12,7 +12,6 @@ _install() {
         zsh
         aerc
         tmux
-        docker-compose
     )
 
     # Laptop powersaving
