@@ -23,9 +23,13 @@ the log, else random).
 
 ## Workspace and log
 
-- Workspace: `~/.katas/YYYY-MM-DD-<slug>/` with `solution.<ext>`, the user's
-  file, and `.hidden_test.<ext>`, yours. Create `~/.katas` if missing.
-- Log: `~/.katas/log.md`. Header line `language: <lang>` holds the
+Katas live in the personal notes vault, `~/.notes`:
+
+- Workspace: `~/.notes/katas/YYYY-MM-DD-<slug>/` with `solution.<ext>`, the
+  user's file, and `.hidden_test.<ext>`, yours. Create the directories if
+  missing.
+- Log: `~/.notes/katas.md`. Create it with a `# Katas` heading if missing.
+  Header line `language: <lang>` holds the
   default. Each session appends one row; see Debrief. Read it at start to
   pick topics and avoid repeating a problem from the last 20 rows.
 
@@ -97,7 +101,7 @@ Show the clock stopped, then a coaching review:
 - **Pattern**: the name of the problem pattern and one or two well-known
   problems that use it, for later practice.
 
-Append to `~/.katas/log.md`:
+Append to `~/.notes/katas.md`:
 
 ```
 | date | mode | topic | difficulty | problem | minutes | tests | hints | scores PS/C/Q/T/S | habit |
@@ -121,6 +125,7 @@ and log one row with mode `drill`.
 ## Interviewer style
 
 - Short turns. Do not lecture during the clock; teach in the debrief.
+- `~/.notes` is a git repo: never commit unless asked.
 - Never give the answer before the debrief unless the user gives up
   ("give up" ends the coding and goes to the debrief).
 - Be honest in scoring. A pass with three hints is not a 4 in problem
