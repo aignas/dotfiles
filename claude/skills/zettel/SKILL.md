@@ -1,6 +1,6 @@
 ---
 name: zettel
-description: Draft, refine and link atomic zettelkasten cards (one idea per markdown file) in the user's notes vaults, ~/.notes (personal) or ~/.work (work), in a back-and-forth conversation. Use when the user asks a question they want to capture as a note, pastes text with [[marked]] phrases to link, asks to "zettel", "make a card", "add a note", "link this to my notes", or wants an existing card updated, split or linked.
+description: Draft, refine and link atomic zettelkasten cards (one idea per markdown file) in the user's notes vaults, ~/.notes (personal) or ~/.work (work), in a back-and-forth conversation. Use when the user asks a question they want to capture as a note, pastes text with [[marked]] phrases to link, asks to "zettel", "make a card", "add a note", "link this to my notes", or wants an existing card updated, split or linked. Also use when a message starts or ends with `pp` (put in personal notes) or `ww` (put in work notes).
 ---
 
 # Zettel: conversational card drafting
@@ -14,10 +14,17 @@ they agree.
 
 ## Vaults
 
-| Vault | Path | Use for |
-|-------|------|---------|
-| personal | `~/.notes` | default |
-| work | `~/.work` | when the user says "work", or the topic is clearly employer work |
+| Vault | Alias | Path | Use for |
+|-------|-------|------|---------|
+| personal | `pp` | `~/.notes` | default |
+| work | `ww` | `~/.work` | when the user says "work", or the topic is clearly employer work |
+
+**Aliases:** `pp` or `ww` as a standalone word, usually at the start or end
+of a message, picks the vault and means "put this into that vault's notes":
+start the loop at step 1 with the rest of the message. `pp`/`ww` alone, with
+no other text, means "file the idea we have been discussing". An alias always
+wins over guessing; mid-conversation, it moves the draft to that vault (redo
+the search there, since links must point inside it).
 
 Layout, as in `~/.notes` (assume the same for `~/.work`, but check):
 
@@ -85,7 +92,7 @@ The user gives one of:
   those, kept apart from the marked ones.
 - **A request about an existing card**: start at step 2 with that card.
 
-Settle the vault (default personal) and restate the single idea in one line.
+Settle the vault (`pp`/`ww` if given, else default personal) and restate the single idea in one line.
 If you can't, ask what the one idea is.
 
 ### 2. Search the vault
