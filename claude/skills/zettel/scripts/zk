@@ -1,0 +1,175 @@
+#!/usr/bin/env python3
+"""Small helper for working with a markdown zettelkasten vault.
+
+Usage:
+    zk [--vault DIR] search TERM...      rank cards by how well they match TERMs
+    zk [--vault DIR] links CARD           outgoing links of CARD
+    zk [--vault DIR] backlinks CARD       cards (and journal entries) linking to CARD
+    zk [--vault DIR] broken               links that point to missing cards
+    zk [--vault DIR] orphans              cards nobody links to
+    zk [--vault DIR] tags                 tag usage counts
+
+The vault defaults to $ZK_VAULT or ~/.notes. Cards live in <vault>/content
+when that directory exists, otherwise in the vault root. Journal entries live
+in <vault>/journal.
+"""
+
+import argparse
+import collections
+import os
+import re
+import sys
+from pathlib import Path
+
+LINK_RE = re.compile(r"\[[^\]]*\]\(([^)\s]+)\)")
+WIKI_RE = re.compile(r"\[\[([^\]|#]+)(?:[#|][^\]]*)?\]\]")
+TAGS_RE = re.compile(r"^tags:\s*\[([^\]]*)\]", re.M)
+TITLE_RE = re.compile(r"^#\s+(.+)$", re.M)
+
+
+def vault_paths(vault: Path):
+    content = vault / "content"
+    cards = content if content.is_dir() else vault
+    return cards, vault / "journal"
+
+
+def md_files(d: Path):
+    if not d.is_dir():
+        return []
+    return sorted(p for p in d.rglob("*.md") if ".git" not in p.parts)
+
+
+def read(p: Path) -> str:
+    try:
+        return p.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return ""
+
+
+def resolve(src: Path, target: str, vault: Path, cards: Path):
+    """Resolve a link target found in src to a path, or None for external links."""
+    target = target.split("#", 1)[0]
+    if not target or re.match(r"^[a-z]+:", target):
+        return None
+    if target.startswith("/"):
+        return (vault / target.lstrip("/")).resolve()
+    if not target.endswith(".md") and "." not in Path(target).name:
+        target += ".md"
+    return (src.parent / target).resolve()
+
+
+def outgoing(p: Path, vault: Path, cards: Path):
+    text = read(p)
+    out = []
+    for m in LINK_RE.finditer(text):
+        r = resolve(p, m.group(1), vault, cards)
+        if r is not None:
+            out.append((m.group(1), r))
+    for m in WIKI_RE.finditer(text):
+        name = m.group(1).strip().replace(" ", "-")
+        out.append((f"[[{m.group(1)}]]", (cards / f"{name}.md").resolve()))
+    return out
+
+
+def card_arg(arg: str, cards: Path) -> Path:
+    p = Path(arg)
+    if not p.suffix:
+        p = p.with_suffix(".md")
+    if not p.is_absolute() and not p.exists():
+        p = cards / p.name
+    return p.resolve()
+
+
+def rel(p: Path, vault: Path) -> str:
+    try:
+        return str(p.relative_to(vault.resolve()))
+    except ValueError:
+        return str(p)
+
+
+def cmd_search(args, vault, cards, journal):
+    terms = [t.lower() for t in args.terms]
+    scored = []
+    for p in md_files(cards):
+        text = read(p)
+        low = text.lower()
+        title = (TITLE_RE.search(text) or [None, p.stem])[1]
+        tags = (TAGS_RE.search(text) or [None, ""])[1].lower()
+        score = 0
+        for t in terms:
+            score += 5 * (t in p.stem.lower())
+            score += 4 * (t in title.lower())
+            score += 3 * (t in tags)
+            score += min(low.count(t), 5)
+        if score:
+            scored.append((score, p, title))
+    scored.sort(key=lambda x: (-x[0], x[1].name))
+    for score, p, title in scored[: args.limit]:
+        print(f"{score:3d}  {rel(p, vault):45s}  {title}")
+
+
+def cmd_links(args, vault, cards, journal):
+    p = card_arg(args.card, cards)
+    for raw, r in outgoing(p, vault, cards):
+        mark = "" if r.exists() else "  (missing)"
+        print(f"{rel(r, vault)}{mark}")
+
+
+def cmd_backlinks(args, vault, cards, journal):
+    target = card_arg(args.card, cards)
+    for p in md_files(cards) + md_files(journal) + [vault / "index.md"]:
+        if any(r == target for _, r in outgoing(p, vault, cards)):
+            print(rel(p, vault))
+
+
+def cmd_broken(args, vault, cards, journal):
+    for p in md_files(cards) + md_files(journal):
+        for raw, r in outgoing(p, vault, cards):
+            if r.suffix == ".md" and not r.exists():
+                print(f"{rel(p, vault)}: {raw}")
+
+
+def cmd_orphans(args, vault, cards, journal):
+    linked = set()
+    for p in md_files(cards) + md_files(journal) + [vault / "index.md"]:
+        linked.update(r for _, r in outgoing(p, vault, cards))
+    for p in md_files(cards):
+        if p.resolve() not in linked:
+            print(rel(p, vault))
+
+
+def cmd_tags(args, vault, cards, journal):
+    c = collections.Counter()
+    for p in md_files(cards):
+        m = TAGS_RE.search(read(p))
+        if m:
+            c.update(t.strip() for t in m.group(1).split(",") if t.strip())
+    for tag, n in c.most_common():
+        print(f"{n:4d}  {tag}")
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--vault", default=os.environ.get("ZK_VAULT", "~/.notes"))
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    s = sub.add_parser("search")
+    s.add_argument("terms", nargs="+")
+    s.add_argument("-n", "--limit", type=int, default=20)
+    s.set_defaults(fn=cmd_search)
+    for name, fn in (("links", cmd_links), ("backlinks", cmd_backlinks)):
+        s = sub.add_parser(name)
+        s.add_argument("card")
+        s.set_defaults(fn=fn)
+    for name, fn in (("broken", cmd_broken), ("orphans", cmd_orphans), ("tags", cmd_tags)):
+        sub.add_parser(name).set_defaults(fn=fn)
+    args = ap.parse_args()
+
+    vault = Path(args.vault).expanduser()
+    if not vault.is_dir():
+        sys.exit(f"zk: vault {vault} does not exist")
+    cards, journal = vault_paths(vault)
+    args.fn(args, vault, cards, journal)
+
+
+if __name__ == "__main__":
+    main()
