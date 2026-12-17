@@ -19,6 +19,14 @@
     };
 
     ".claude/CLAUDE.md".text = config.dotfiles.claudeMd;
+    ".claude/skills/zettel" = {
+      source = ../claude/skills/zettel;
+      recursive = true;
+    };
+    ".claude/skills/kata" = {
+      source = ../claude/skills/kata;
+      recursive = true;
+    };
     ".gitconfig".source = ../git/gitconfig;
     ".tmux".source = ../tmux/tmux;
     ".tmux.conf".source = ../tmux/tmux.conf;
