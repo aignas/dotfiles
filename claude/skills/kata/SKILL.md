@@ -28,9 +28,10 @@ Katas live in the personal notes vault, `~/.notes`:
 - Workspace: `~/.notes/katas/YYYY-MM-DD-<slug>/` with `solution.<ext>`, the
   user's file, and `.hidden_test.<ext>`, yours. Create the directories if
   missing.
-- Log: `~/.notes/katas.md`. Create it with a `# Katas` heading if missing.
-  Header line `language: <lang>` holds the
-  default. Each session appends one row; see Debrief. Read it at start to
+- Log: `~/.notes/katas.md`. If missing, create it with a `# Katas`
+  heading, a `language: <lang>` line holding the default language, and the
+  table header and separator rows shown in Debrief. Each session appends
+  one row; see Debrief. Read it at start to
   pick topics and avoid repeating a problem from the last 20 rows.
 
 ## Timer
@@ -101,10 +102,12 @@ Show the clock stopped, then a coaching review:
 - **Pattern**: the name of the problem pattern and one or two well-known
   problems that use it, for later practice.
 
-Append to `~/.notes/katas.md`:
+Append one row to the table in `~/.notes/katas.md`, which has these
+columns:
 
 ```
 | date | mode | topic | difficulty | problem | minutes | tests | hints | scores PS/C/Q/T/S | habit |
+|------|------|-------|------------|---------|---------|-------|-------|-------------------|-------|
 ```
 
 ## Drill flow
