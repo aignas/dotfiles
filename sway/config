@@ -35,14 +35,11 @@ font pango:Noto Sans Mono,10
 
 exec "dbus-update-activation-environment --systemd WAYLAND_DISPLAY XDG_CURRENT_DESKTOP=sway"
 
-# Taken from
-# https://webbtelescope.org/contents/media/images/2022/031/01G77PKB8NKR7S8Z6HBXMYATGJ
 exec_always "pkill kanshi; ~/.nix-profile/bin/kanshi"
 exec_always "pkill fcitx5; fcitx5"
-output * bg ~/.config/sway/bg.jpg fill
-# Prefer the space telescope picture from starscape, which changes it every 30
+# The space telescope picture from starscape, which changes it every 30
 # minutes, like swayidle it runs for the whole session.
-exec_always "test -f ~/.local/share/starscape/bg && swaymsg output '*' bg ~/.local/share/starscape/bg fill"
+output * bg ~/.local/share/starscape/bg fill
 exec "starscape daemon"
 
 # screen backlight, first set min and restore previous

@@ -16,7 +16,6 @@
         "kanshi/config"             .source = ../kanshi/config;
         "mako/config"               .source = ../mako/config;
         "qutebrowser/config.py"     .source = ../qutebrowser/config.py;
-        "sway/bg.jpg"               .source = ../sway/roman-carina-nebula.jpg;
         "sway/config"               .source = ../sway/config;
         "swayidle/config"           .source = ../swayidle/config;
         "swaylock/config"           .source = ../swaylock/config;
