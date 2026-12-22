@@ -56,7 +56,6 @@ _install() {
         ttf-font-awesome
         noto-fonts
         noto-fonts-cjk
-        ttf-liberation
         waybar
         wev
         wl-clipboard

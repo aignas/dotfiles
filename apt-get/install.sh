@@ -32,7 +32,6 @@ _install() {
         fcitx5
         fcitx5-mozc
         fonts-font-awesome
-        fonts-liberation2
         fonts-noto-cjk
         fonts-noto-mono
         grim
