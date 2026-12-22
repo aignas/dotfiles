@@ -43,6 +43,7 @@
       executable = true;
     };
     "alacritty/alacritty.toml".source = ../alacritty/alacritty.toml;
+    "fontconfig/fonts.conf".source = ../fontconfig/fonts.conf;
     "lf/lfrc".source = ../lf/lfrc;
     "newsboat/config".source = ../newsboat/config;
     "newsboat/urls".source = ../newsboat/urls;

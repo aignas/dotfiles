@@ -31,7 +31,7 @@ set $menu bemenu_path \
         --ff=#e0e0e0 \
     | xargs swaymsg exec
 
-font pango:Hack,10
+font pango:Liberation Mono,10
 
 exec "dbus-update-activation-environment --systemd WAYLAND_DISPLAY XDG_CURRENT_DESKTOP=sway"
 
@@ -287,7 +287,7 @@ bindsym $mod+r mode "resize"
 #
 # Read `man 5 sway-bar` for more information about this section.
 bar {
-    font pango:Hack, "Font Awesome 7 Free" 11
+    font pango:Liberation Mono, "Font Awesome 7 Free" 11
     position top
 
     status_command ~/.nix-profile/bin/i3status-rs ~/.config/i3status-rust/config.toml

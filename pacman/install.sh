@@ -54,7 +54,9 @@ _install() {
         swayidle
         swaylock
         ttf-font-awesome
-        ttf-hack
+        noto-fonts
+        noto-fonts-cjk
+        ttf-liberation
         waybar
         wev
         wl-clipboard
