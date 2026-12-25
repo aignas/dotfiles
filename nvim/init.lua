@@ -26,6 +26,21 @@ require("lazy").setup(
         { 'nvim-telescope/telescope.nvim',
           dependencies = {'nvim-lua/plenary.nvim'},
         };
+        {
+            'selimacerbas/mdkite.nvim',
+            dependencies = {
+                { 'selimacerbas/kitehost.nvim', version = '>=2.0.0' },
+            },
+            config = function()
+                require('mdkite').setup({
+                    instance_mode = 'takeover',
+                    port = 0,
+                    open_browser = true,
+                    default_theme = 'dark',
+                    debounce_ms = 300,
+                })
+            end,
+        };
         'tpope/vim-abolish';
         'tpope/vim-eunuch';
         'tpope/vim-fugitive';
