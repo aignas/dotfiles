@@ -1,4 +1,4 @@
-{ config, lib, pkgs, ... }:
+{ config, lib, pkgs, llm-agents, ... }:
 
 {
   imports = [ ./unfree.nix ];
@@ -27,11 +27,13 @@
     };
   };
 
-  dotfiles.allowUnfree = [ "claude-code" ];
-
   home.packages = [
+    # Coding agents: nixpkgs lags behind the releases, llm-agents.nix
+    # follows them daily.
+    llm-agents.claude-code
+    llm-agents.pi
+
     pkgs.asdf
-    pkgs.claude-code
     pkgs.curl
     pkgs.direnv
     pkgs.fd
@@ -43,7 +45,6 @@
     pkgs.kind
     pkgs.lf
     pkgs.opentofu
-    pkgs.pi-coding-agent
     # A pre-commit replacement, bin/pre-commit forwards to it.
     pkgs.prek
     pkgs.ripgrep
@@ -85,8 +86,7 @@
   # shadow the coreutils one on the PATH.
   xdg.dataFile."gh/extensions/gh-stack/gh-stack".source = "${pkgs.gh-stack}/bin/gh-stack";
 
-  home.sessionVariables = {
-  };
+  home.sessionVariables = { };
 
   # Let Home Manager install and manage itself.
   programs.home-manager.enable = true;

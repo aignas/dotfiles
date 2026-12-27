@@ -7,14 +7,21 @@
       url = "github:nix-community/home-manager";
       inputs.nixpkgs.follows = "nixpkgs";
     };
+    # Up to date builds of the coding agents. Its nixpkgs is not overridden so
+    # that the binaries from cache.numtide.com, see script/nix-system.conf,
+    # match and nothing has to be built locally.
+    llm-agents.url = "github:numtide/llm-agents.nix";
   };
 
-  outputs = { self, nixpkgs, home-manager }:
+  outputs = { self, nixpkgs, home-manager, llm-agents }:
     let
       system = "x86_64-linux";
       pkgs = nixpkgs.legacyPackages.${system};
       mkHome = module: home-manager.lib.homeManagerConfiguration {
         inherit pkgs;
+        extraSpecialArgs = {
+          llm-agents = llm-agents.packages.${system};
+        };
         modules = [
           module
           ./nix/internal.nix
