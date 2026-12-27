@@ -1,4 +1,4 @@
-{ config, lib, pkgs, ... }:
+{ config, lib, pkgs, llm-agents, ... }:
 
 {
   imports = [ ./unfree.nix ];
@@ -27,11 +27,10 @@
     };
   };
 
-  dotfiles.allowUnfree = [ "claude-code" ];
-
   home.packages = [
     pkgs.asdf
-    pkgs.claude-code
+    # nixpkgs lags behind the releases, llm-agents.nix follows them daily.
+    llm-agents.claude-code
     pkgs.curl
     pkgs.direnv
     pkgs.fd
@@ -85,8 +84,7 @@
   # shadow the coreutils one on the PATH.
   xdg.dataFile."gh/extensions/gh-stack/gh-stack".source = "${pkgs.gh-stack}/bin/gh-stack";
 
-  home.sessionVariables = {
-  };
+  home.sessionVariables = { };
 
   # Let Home Manager install and manage itself.
   programs.home-manager.enable = true;
